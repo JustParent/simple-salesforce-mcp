@@ -28,6 +28,7 @@ def test_expected_tool_surface():
         "delete_record",
         "describe_action",
         "describe_object",
+        "describe_report",
         "download_file",
         "get_org_info",
         "get_record",
@@ -35,8 +36,10 @@ def test_expected_tool_surface():
         "list_actions",
         "list_objects",
         "list_record_files",
+        "list_reports",
         "prepare_file_upload",
         "run_soql_query",
+        "save_report",
         "search_records",
         "update_record",
         "upload_file",
@@ -59,14 +62,16 @@ def test_annotations_are_set_on_every_tool():
         "download_file",
         "list_actions",
         "describe_action",
+        "list_reports",
+        "describe_report",
     }
     destructive = {
         name for name, (tool, _) in TOOL_REGISTRY.items() if tool.annotations.destructiveHint
     }
-    assert destructive == {"update_record", "delete_record", "invoke_action"}
+    assert destructive == {"update_record", "delete_record", "invoke_action", "save_report"}
 
 
 def test_confirm_is_required_in_write_schemas():
-    for name in ("update_record", "delete_record", "invoke_action"):
+    for name in ("update_record", "delete_record", "invoke_action", "save_report"):
         tool, _ = TOOL_REGISTRY[name]
         assert "confirm" in tool.inputSchema["required"], name

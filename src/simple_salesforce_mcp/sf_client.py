@@ -2,7 +2,7 @@
 
 Deliberately minimal: the tool surface only needs SOQL query, parameterized
 search, single-record CRUD, describe, the sobjects list, invocable actions,
-files, and userinfo. Tools
+analytics reports, files, and userinfo. Tools
 depend only on this module's public surface, so the transport layer can be
 swapped without touching them.
 """
@@ -215,6 +215,28 @@ class SalesforceClient:
                 raise _error_from_response(response)
             return results
         return response.json()
+
+    def describe_report(self, report_id: str) -> dict:
+        return self._request(
+            "GET",
+            f"{self.data_path}/analytics/reports/{_valid_segment(report_id, 'report_id')}/describe",
+        ).json()
+
+    def create_report(self, report_metadata: dict) -> dict:
+        response = self._request(
+            "POST",
+            f"{self.data_path}/analytics/reports",
+            json_body={"reportMetadata": report_metadata},
+        )
+        return response.json() if response.content else {}
+
+    def update_report(self, report_id: str, report_metadata: dict) -> dict:
+        response = self._request(
+            "PATCH",
+            f"{self.data_path}/analytics/reports/{_valid_segment(report_id, 'report_id')}",
+            json_body={"reportMetadata": report_metadata},
+        )
+        return response.json() if response.content else {}
 
     @contextmanager
     def stream_blob(self, object_type: str, record_id: str, field: str) -> Iterator[httpx.Response]:

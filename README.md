@@ -27,13 +27,17 @@ tree is too heavy for sandboxed environments.
 | `list_actions` | no | Invocable actions: standard, or custom by type (flow, apex, quickAction, ...) |
 | `describe_action` | no | An action's inputs (type, required, allowed values) and outputs |
 | `invoke_action` | yes, **confirm-gated** | Runs an action for one or more inputs and reports each one's success or errors |
+| `list_reports` | no | Find saved reports by search string, developer name, folder, or format |
+| `describe_report` | no | Inspect a report definition (filters, formulas, columns, groupings, aggregates, buckets, charts, sort) without running it |
+| `save_report` | yes, **confirm-gated** | Create a report or partially edit an existing report's definition |
 
 Every tool carries MCP annotations (`readOnlyHint` / `destructiveHint` / `idempotentHint`).
 `update_record` and `delete_record` refuse to act unless the call includes `confirm: true`,
 and the refusal message instructs the model to present the exact change to the user and get
 approval first. `upload_file` is gated the same way when given a `local_path`, since that
 reads a model-chosen path on the user's machine. `invoke_action` is always gated, since
-what an action does cannot be known from its name. SOQL itself cannot modify data, so the
+what an action does cannot be known from its name, and `save_report` is always gated, since
+it creates or overwrites saved report definitions. SOQL itself cannot modify data, so the
 escape hatch stays read-only.
 
 ## Invocable actions
@@ -57,6 +61,29 @@ per item inside one input (Knowledge actions put a message or `Success` against 
 in `outputValues`). So `invoke_action` reports each input's `success`, `outputs` and `errors`,
 and leads with `ERROR:` when every input failed or `PARTIAL:` when some did. Up to 200 inputs
 go in one call.
+
+## Reports
+
+`list_reports`, `describe_report`, and `save_report` wrap SOQL on `Report`/`Folder` and
+Salesforce's Analytics Reports REST API (`/analytics/reports`) to inspect, create, and edit
+saved report definitions without running the report:
+
+- **`list_reports`** finds visible reports by substring (`search`), `developer_name`,
+  `folder_name`, or `format` (`Tabular`, `Summary`, `Matrix`, or `MultiBlock`).
+- **`describe_report`** accepts a `report_id` (`00O...` or Lightning report URL),
+  `developer_name`, or `name` (with `folder_name` / `namespace_prefix` to disambiguate) and
+  returns filters (field filters, boolean logic, standard filters, date filter, cross filters,
+  scope, division, role hierarchy), formulas (custom summary and row-level), columns,
+  groupings, aggregates, buckets, charts, and sorting. Joined reports return each block's
+  filters and formulas. Pass `include` to request specific sections; add `available_fields`
+  for the report type's available fields and filter operators.
+- **`save_report`** creates a report when `report_id` is omitted (`name` and `report_type`
+  required) or edits an existing report when `report_id` is given. Only the sections sent in
+  the call are changed; an empty array clears that section, and `filters.combination: "AND"`
+  clears custom filter logic. Summary formulas use `FORMULA1`, `FORMULA2`, ... and row-level
+  formulas use `CDF1`, `CDF2`, ... (auto-added to `aggregates`/`columns` when sent, and on
+  create even if omitted). Place reports with `folder_id` (user Id for private, org Id for
+  unfiled public) or `folder_name`. Edit joined-report blocks via `report_metadata`.
 
 ## Authentication
 
@@ -192,10 +219,10 @@ packaging breakage.
 ## Security notes
 
 - Access-token only: the server never requests, reads, or persists refresh tokens.
-- Destructive operations (update, delete, invoke action) are gated behind an explicit `confirm=true`
+- Destructive operations (update, delete, invoke action, save report) are gated behind an explicit `confirm=true`
   argument with model-facing guidance to obtain user approval first.
 - SOQL pagination cursors (`next_url`) are validated to be `/services/data/...` paths, and
-  object/record identifiers and action types/names are validated before being placed in URLs.
+  object/record/report identifiers and action types/names are validated before being placed in URLs.
 - Responses are size-capped with explicit truncation notices.
 - File downloads never travel through a tool result; hosted download links are single-use,
   short-lived, and unguessable, and file names are reduced to a safe single path component.
