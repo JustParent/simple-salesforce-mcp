@@ -56,6 +56,18 @@ _UNSAFE_FILENAME_CHARS = frozenset('<>:"|?*')
 _CONTENT_VERSION_PREFIX = "068"
 _CONTENT_DOCUMENT_PREFIX = "069"
 _ATTACHMENT_PREFIX = "00P"
+# An image embedded in a rich-text field. Not an object SOQL can query: it is only
+# reachable through the field of the record that holds it.
+_RICH_TEXT_IMAGE_PREFIX = "0EM"
+_API_NAME_RE = re.compile(r"[A-Za-z][A-Za-z0-9_]*")
+_IMAGE_EXTENSIONS = {
+    "image/png": ".png",
+    "image/jpeg": ".jpg",
+    "image/gif": ".gif",
+    "image/webp": ".webp",
+    "image/bmp": ".bmp",
+    "image/svg+xml": ".svg",
+}
 _CASE_PREFIX = "500"
 
 
@@ -209,7 +221,10 @@ def handle_list_record_files(client: SalesforceClient, arguments: dict) -> str:
 DOWNLOAD_FILE = Tool(
     name="download_file",
     description=(
-        "Download a Salesforce file or attachment (file_id from list_record_files). "
+        "Download a Salesforce file or attachment (file_id from list_record_files), or "
+        "an image embedded in a rich-text field such as a Knowledge article body. For an "
+        "embedded image, file_id is the refid (0EM...) in the <img> tag's rtaImage URL, "
+        "and object_type, record_id and field_name say which field holds it. "
         "The file content is NOT returned: the result carries either a download_url "
         "(single-use, expires within about two minutes) or a local_path. Fetch a "
         "download_url straight into the workspace right away, e.g. "
@@ -224,7 +239,30 @@ DOWNLOAD_FILE = Tool(
                 "type": "string",
                 "description": (
                     "ContentVersion Id (068...), ContentDocument Id (069..., latest "
-                    "version is used), or Attachment Id (00P...)."
+                    "version is used), Attachment Id (00P...), or the refid (0EM...) "
+                    "of an image embedded in a rich-text field."
+                ),
+            },
+            "object_type": {
+                "type": "string",
+                "description": (
+                    "Embedded images only: API name of the object that holds the "
+                    "rich-text field, e.g. Knowledge__kav."
+                ),
+            },
+            "record_id": {
+                "type": "string",
+                "description": (
+                    "Embedded images only: Id of the record that holds the field (for "
+                    "an article, the article version Id, ka0...; the eid in the "
+                    "rtaImage URL)."
+                ),
+            },
+            "field_name": {
+                "type": "string",
+                "description": (
+                    "Embedded images only: API name of the rich-text field the <img> "
+                    "tag was read from, e.g. Answer__c."
                 ),
             },
         },
@@ -324,18 +362,71 @@ def _resolve_file(client: SalesforceClient, file_id: str) -> dict | str:
 
     return (
         "ERROR: file_id must be a ContentVersion (068...), ContentDocument (069...), or "
-        "Attachment (00P...) Id. Use list_record_files to find it."
+        "Attachment (00P...) Id (use list_record_files to find it), or the refid (0EM...) "
+        "of an image embedded in a rich-text field."
     )
+
+
+def _rich_text_image(arguments: dict, ref_id: str) -> dict | str:
+    object_type = str(arguments.get("object_type") or "").strip()
+    record_id = _valid_id(arguments.get("record_id"))
+    field_name = str(arguments.get("field_name") or "").strip()
+    if (
+        record_id is None
+        or not _API_NAME_RE.fullmatch(object_type)
+        or not _API_NAME_RE.fullmatch(field_name)
+    ):
+        return (
+            "ERROR: an image embedded in a rich-text field (0EM...) also needs "
+            "object_type, record_id and field_name: the API name of the object, the Id "
+            "of the record, and the API name of the rich-text field the image is in."
+        )
+    return {
+        "object_type": object_type,
+        "record_id": record_id,
+        "id": ref_id,
+        "field": field_name,
+        # Known only once the image arrives.
+        "name": ref_id,
+        "content_type": None,
+        "size": None,
+    }
+
+
+def _image_type(header: str | None, head: bytes) -> str:
+    declared = (header or "").split(";", 1)[0].strip().lower()
+    if declared in _IMAGE_EXTENSIONS:
+        return declared
+    if head.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if head.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if head.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif"
+    if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return "image/webp"
+    return declared or "application/octet-stream"
 
 
 class _TooLarge(Exception):
     pass
 
 
-def _stream_to(client: SalesforceClient, info: dict, path: Path, max_bytes: int) -> tuple[int, str]:
+def _stream_to(
+    client: SalesforceClient, info: dict, path: Path, max_bytes: int
+) -> tuple[int, str, str]:
+    """Write the file to ``path``; return its size, sha256 and content type."""
     digest = hashlib.sha256()
     written = 0
-    with client.stream_blob(info["object_type"], info["id"], info["field"]) as response:
+    head = b""
+    if "record_id" in info:
+        stream = client.stream_rich_text_image(
+            info["object_type"], info["record_id"], info["field"], info["id"]
+        )
+    else:
+        stream = client.stream_blob(info["object_type"], info["id"], info["field"])
+    with stream as response:
+        content_type = response.headers.get("Content-Type")
         declared = response.headers.get("Content-Length")
         if declared and declared.isdigit() and int(declared) > max_bytes:
             raise _TooLarge
@@ -346,7 +437,13 @@ def _stream_to(client: SalesforceClient, info: dict, path: Path, max_bytes: int)
                     raise _TooLarge
                 digest.update(chunk)
                 out.write(chunk)
-    return written, digest.hexdigest()
+                if len(head) < 16:
+                    head += chunk[:16]
+    if info["content_type"] is None:
+        content_type = _image_type(content_type, head)
+    else:
+        content_type = info["content_type"]
+    return written, digest.hexdigest(), content_type
 
 
 def _outbox() -> tuple[Path, str | None] | None:
@@ -369,7 +466,10 @@ def handle_download_file(client: SalesforceClient, arguments: dict) -> str:
     if file_id is None:
         return "ERROR: file_id must be a 15- or 18-character Salesforce Id."
 
-    info = _resolve_file(client, file_id)
+    if file_id.startswith(_RICH_TEXT_IMAGE_PREFIX):
+        info = _rich_text_image(arguments, file_id)
+    else:
+        info = _resolve_file(client, file_id)
     if isinstance(info, str):
         return info
 
@@ -404,7 +504,11 @@ def handle_download_file(client: SalesforceClient, arguments: dict) -> str:
 
     path = target_dir / file_name
     try:
-        written, sha256 = _stream_to(client, info, path, max_bytes)
+        written, sha256, content_type = _stream_to(client, info, path, max_bytes)
+        extension = _IMAGE_EXTENSIONS.get(content_type)
+        if info["content_type"] is None and extension:
+            file_name += extension
+            path = path.rename(target_dir / file_name)
     except _TooLarge:
         shutil.rmtree(target_dir, ignore_errors=True)
         return (
@@ -418,13 +522,13 @@ def handle_download_file(client: SalesforceClient, arguments: dict) -> str:
     payload: dict = {
         "file_id": info["id"],
         "file_name": file_name,
-        "content_type": info["content_type"],
+        "content_type": content_type,
         "size": written,
         "sha256": sha256,
     }
     if base_url is not None:
         (target_dir / OUTBOX_META_FILE).write_text(
-            json.dumps({"file_name": file_name, "content_type": info["content_type"]})
+            json.dumps({"file_name": file_name, "content_type": content_type})
         )
         ttl = _outbox_ttl_seconds()
         expires_at = int(time.time()) + ttl

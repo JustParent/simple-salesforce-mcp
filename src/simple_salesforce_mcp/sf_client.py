@@ -245,6 +245,24 @@ class SalesforceClient:
             f"{self.data_path}/sobjects/{_valid_segment(object_type, 'object_type')}"
             f"/{_valid_segment(record_id, 'record_id')}/{_valid_segment(field, 'field')}"
         )
+        with self._stream(path) as response:
+            yield response
+
+    @contextmanager
+    def stream_rich_text_image(
+        self, object_type: str, record_id: str, field: str, ref_id: str
+    ) -> Iterator[httpx.Response]:
+        """Stream an image embedded in a rich-text field (its ``0EM...`` reference Id)."""
+        path = (
+            f"{self.data_path}/sobjects/{_valid_segment(object_type, 'object_type')}"
+            f"/{_valid_segment(record_id, 'record_id')}/richTextImageFields"
+            f"/{_valid_segment(field, 'field')}/{_valid_segment(ref_id, 'ref_id')}"
+        )
+        with self._stream(path) as response:
+            yield response
+
+    @contextmanager
+    def _stream(self, path: str) -> Iterator[httpx.Response]:
         with self._http.stream(
             "GET", path, headers={"Accept": "*/*"}, timeout=BLOB_TIMEOUT
         ) as response:

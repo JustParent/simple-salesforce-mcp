@@ -274,6 +274,78 @@ def test_download_file_rejects_declared_oversize_before_streaming(make_client, o
     assert out.startswith("ERROR")
 
 
+ARTICLE_VERSION_ID = "ka0xx0000000001AAA"
+IMAGE_REF_ID = "0EMxx0000000001AAA"
+PNG = b"\x89PNG\r\n\x1a\n" + bytes(range(256)) * 4
+RICH_TEXT_IMAGE = {
+    "file_id": IMAGE_REF_ID,
+    "object_type": "Knowledge__kav",
+    "record_id": ARTICLE_VERSION_ID,
+    "field_name": "Answer__c",
+}
+
+
+def test_download_rich_text_image_uses_the_image_route(make_client, outbox):
+    seen = {}
+
+    def handler(request):
+        seen["path"] = request.url.path
+        return httpx.Response(200, content=PNG, headers={"Content-Type": "image/png"})
+
+    with make_client(handler) as client:
+        result = json.loads(handle_download_file(client, RICH_TEXT_IMAGE))
+
+    assert seen["path"].endswith(
+        f"/sobjects/Knowledge__kav/{ARTICLE_VERSION_ID}/richTextImageFields/Answer__c/{IMAGE_REF_ID}"
+    )
+    assert result["file_id"] == IMAGE_REF_ID
+    assert result["file_name"] == f"{IMAGE_REF_ID}.png"
+    assert result["content_type"] == "image/png"
+    assert result["size"] == len(PNG)
+    token_dir = outbox / result["download_url"].rsplit("/", 1)[-1]
+    assert (token_dir / f"{IMAGE_REF_ID}.png").read_bytes() == PNG
+    assert json.loads((token_dir / ".meta.json").read_text()) == {
+        "file_name": f"{IMAGE_REF_ID}.png",
+        "content_type": "image/png",
+    }
+
+
+def test_download_rich_text_image_reads_the_type_from_the_bytes(make_client, outbox):
+    def handler(request):
+        # BLOB starts with the JPEG signature; the header says nothing useful.
+        return httpx.Response(
+            200, content=BLOB, headers={"Content-Type": "application/octet-stream"}
+        )
+
+    with make_client(handler) as client:
+        result = json.loads(handle_download_file(client, RICH_TEXT_IMAGE))
+
+    assert result["file_name"] == f"{IMAGE_REF_ID}.jpg"
+    assert result["content_type"] == "image/jpeg"
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        {"record_id": None},
+        {"object_type": None},
+        {"field_name": None},
+        {"record_id": "ka0' OR '"},
+        {"object_type": "Knowledge__kav/../x"},
+        {"field_name": "Answer__c/x"},
+    ],
+)
+def test_download_rich_text_image_needs_the_record_and_field(make_client, override):
+    def handler(request):
+        pytest.fail("no request expected")
+
+    arguments = {k: v for k, v in {**RICH_TEXT_IMAGE, **override}.items() if v is not None}
+    with make_client(handler) as client:
+        out = handle_download_file(client, arguments)
+    assert out.startswith("ERROR")
+    assert "object_type, record_id and field_name" in out
+
+
 def test_download_file_rejects_unsupported_ids(make_client):
     def handler(request):
         pytest.fail("no request expected")

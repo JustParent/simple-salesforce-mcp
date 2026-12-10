@@ -114,6 +114,14 @@ logs only ever hold a small JSON envelope (`file_name`, `content_type`, `size`, 
 where to get the file). It accepts ContentVersion (`068…`), ContentDocument (`069…`, the latest
 version is used) and Attachment (`00P…`) Ids, and streams the blob to disk in chunks.
 
+It also downloads an image embedded in a rich-text field, such as a screenshot in a Knowledge
+article body. Those images are not files and SOQL cannot query them: the field's HTML holds
+`<img src="…/servlet/rtaImage?eid=…&feoid=…&refid=0EM…">`, a link that only works in a browser
+session. Pass the `refid` as `file_id`, with `object_type` (e.g. `Knowledge__kav`), `record_id`
+(the record holding the field; for an article, the version Id `ka0…`) and `field_name` (the
+rich-text field's API name). The file is named `<refid>` plus an extension taken from the
+image's type.
+
 - **Hosted sandbox (Harriet).** When `HARRIET_FILE_OUTBOX_DIR` is set, the file is streamed
   into a hidden `.staging-*` directory with a `.meta.json` alongside, then renamed to
   `<outbox>/<token>/<file name>` once complete. `token` is `<expires_at>.<random>`: the Unix
